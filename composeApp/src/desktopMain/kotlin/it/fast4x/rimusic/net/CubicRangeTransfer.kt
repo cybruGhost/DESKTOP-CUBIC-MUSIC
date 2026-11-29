@@ -45,7 +45,8 @@ internal object CubicRangeTransfer {
         url: String,
         output: OutputStream,
         shouldContinue: () -> Boolean = { true },
-        onProgress: (copied: Long, total: Long) -> Unit = { _, _ -> }
+        onProgress: (copied: Long, total: Long) -> Unit = { _, _ -> },
+        onContentType: (String) -> Unit = {}
     ): Long {
         var copied = 0L
         var total = url.toHttpUrlOrNull()
@@ -72,6 +73,7 @@ internal object CubicRangeTransfer {
                     "Download request failed with HTTP ${response.code} at bytes $copied-$end"
                 }
                 val contentType = response.header("Content-Type").orEmpty()
+                onContentType(contentType)
                 check(isMediaContentType(contentType)) {
                     "Download server returned non-media content (${contentType.ifBlank { "unknown" }})."
                 }

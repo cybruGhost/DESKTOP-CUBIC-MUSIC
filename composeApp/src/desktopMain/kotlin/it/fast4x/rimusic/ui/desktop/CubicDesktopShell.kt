@@ -4,8 +4,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -26,6 +26,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -36,8 +39,10 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
@@ -56,9 +61,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -86,6 +88,7 @@ internal object CubicRoutes {
     const val Browse = "browse"
     const val NewReleases = "new_releases"
     const val Songs = "songs"
+    const val Library = "library"
     const val Albums = "albums"
     const val Artists = "artists"
     const val Recent = "recent"
@@ -101,7 +104,7 @@ internal object CubicRoutes {
     const val Profile = "profile"
     const val Settings = "settings"
 
-    val primary = setOf(Browse, NewReleases, Songs, Albums, Artists, Recent, Favorites, Playlists, Cached, Taste, Profile, Settings)
+    val primary = setOf(Browse, NewReleases, Songs, Library, Albums, Artists, Recent, Favorites, Playlists, Cached, Taste, Profile, Settings)
 }
 
 private data class SidebarItem(
@@ -113,6 +116,7 @@ private data class SidebarItem(
 private val libraryItems = listOf(
     SidebarItem(CubicRoutes.Browse, "Browse", Icons.Rounded.Explore),
     SidebarItem(CubicRoutes.Songs, "Songs", Icons.Rounded.MusicNote),
+    SidebarItem(CubicRoutes.Library, "Library", Icons.Rounded.LibraryMusic),
     SidebarItem(CubicRoutes.Albums, "Albums", Icons.Rounded.Album),
     SidebarItem(CubicRoutes.Artists, "Artists", Icons.Rounded.Person),
     SidebarItem(CubicRoutes.Playlists, "Playlists", Icons.Rounded.PlaylistPlay)
@@ -314,7 +318,8 @@ internal fun CubicTopBar(
     onSearchQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onNavigate: (String) -> Unit,
-    onShuffle: () -> Unit
+    onShuffle: () -> Unit,
+    onMiniPlayer: () -> Unit = {}
 ) {
     val searchFocusRequester = remember { FocusRequester() }
     Row(
@@ -380,6 +385,9 @@ internal fun CubicTopBar(
             Icon(Icons.Rounded.Shuffle, null, tint = if (hasLibrarySongs) CubicColors.Accent else CubicColors.TextMuted, modifier = Modifier.size(17.dp))
             Text("Shuffle play", color = if (hasLibrarySongs) CubicColors.TextSecondary else CubicColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
+        IconButton(onClick = onMiniPlayer, modifier = Modifier.size(38.dp).background(CubicColors.PanelRaised, CircleShape)) {
+            Icon(Icons.Rounded.PictureInPictureAlt, "Open mini-player", tint = CubicColors.Accent, modifier = Modifier.size(18.dp))
+        }
         Box(Modifier.clip(CircleShape).clickable { onNavigate(CubicRoutes.Profile) }) { CubicLogo(36.dp) }
     }
 }
@@ -399,14 +407,18 @@ private fun TopLink(label: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 internal fun CubicLogo(size: androidx.compose.ui.unit.Dp) {
+    val logoShape = RoundedCornerShape(size * 0.28f)
     Box(
-        modifier = Modifier.size(size).background(CubicColors.Accent, CircleShape),
+        modifier = Modifier.size(size)
+            .clip(logoShape)
+            .background(Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFF4F46E5), Color(0xFF312E81))))
+            .border(1.dp, Color.White.copy(alpha = 0.18f), logoShape),
         contentAlignment = Alignment.Center
     ) {
         Image(
             painter = painterResource(Res.drawable.app_icon),
             contentDescription = "Cubic Music",
-            modifier = Modifier.size(size * 0.72f),
+            modifier = Modifier.size(size * 0.82f),
             contentScale = ContentScale.Fit
         )
     }

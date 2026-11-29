@@ -11,7 +11,7 @@ uploads the packages as workflow artifacts; it does not publish a release for
 you. Test the artifacts before attaching them to a public release.
 
 Use JDK 21. Override the desktop package version when preparing a release with
-`-PdesktopVersion=3.0.1` (or the new release number).
+`-PdesktopVersion=3.0.2` (or the new release number).
 
 ## Linux
 

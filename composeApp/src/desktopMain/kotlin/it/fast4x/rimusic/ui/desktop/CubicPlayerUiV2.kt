@@ -195,7 +195,7 @@ private fun CubicLyrics(lyrics: String?, loading: Boolean, modifier: Modifier) {
 }
 
 @Composable
-private fun DownloadButton(song: Song, downloadedIds: Set<String>, downloadProgress: Map<String, Float>, onDownload: (Song) -> Unit) {
+internal fun DownloadButton(song: Song, downloadedIds: Set<String>, downloadProgress: Map<String, Float>, onDownload: (Song) -> Unit) {
     val progress = downloadProgress[song.id]
     when {
         progress != null && progress < 1f -> Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {

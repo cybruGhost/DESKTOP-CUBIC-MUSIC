@@ -22,6 +22,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,9 +63,10 @@ private data class CubicLiveSearchResults(
     val videos: List<Innertube.VideoItem> = emptyList(),
     val albums: List<Innertube.AlbumItem> = emptyList(),
     val artists: List<Innertube.ArtistItem> = emptyList(),
-    val playlists: List<Innertube.PlaylistItem> = emptyList()
+    val playlists: List<Innertube.PlaylistItem> = emptyList(),
+    val deezerTracks: List<CubicDeezerTrack> = emptyList()
 ) {
-    val isEmpty get() = songs.isEmpty() && videos.isEmpty() && albums.isEmpty() && artists.isEmpty() && playlists.isEmpty()
+    val isEmpty get() = songs.isEmpty() && videos.isEmpty() && albums.isEmpty() && artists.isEmpty() && playlists.isEmpty() && deezerTracks.isEmpty()
 }
 
 @Composable
@@ -73,7 +75,8 @@ internal fun CubicLiveSearchPage(
     onSongClick: (Song) -> Unit,
     onAlbumClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
-    onPlaylistClick: (String) -> Unit
+    onPlaylistClick: (String) -> Unit,
+    onDeezerTrackClick: (CubicDeezerTrack) -> Unit = {}
 ) {
     var kind by remember { mutableStateOf(CubicSearchKind.All) }
     var results by remember(query, kind) { mutableStateOf(CubicLiveSearchResults()) }
@@ -145,6 +148,10 @@ internal fun CubicLiveSearchPage(
                 publishExtra { it.copy(playlists = items) }
             }
         }
+        if (kind != CubicSearchKind.Videos) scope.launch {
+            val items = CubicDeezerCatalog.searchTracks(requestQuery, limit = 16)
+            publishExtra { it.copy(deezerTracks = items) }
+        }
         scope.launch {
             delay(8_000L)
             if (generation == requestGeneration && primaryLoading) {
@@ -209,6 +216,10 @@ internal fun CubicLiveSearchPage(
             if (found.songs.isNotEmpty()) {
                 item { CubicSectionTitle("Songs", "Play directly from live results"); Spacer(Modifier.height(8.dp)) }
                 items(found.songs.take(24), key = { "search-song-${it.key}" }) { song -> CubicSearchSongRow(song.asSong, onSongClick) }
+            }
+            if (found.deezerTracks.isNotEmpty()) {
+                item { Spacer(Modifier.height(22.dp)); CubicSectionTitle("More results · Deezer", "Playback is matched to YouTube Music"); Spacer(Modifier.height(8.dp)) }
+                itemsIndexed(found.deezerTracks.take(16), key = { _, track -> "search-deezer-${track.id}" }) { index, track -> DeezerTrackRow(index + 1, track, onDeezerTrackClick) }
             }
             if (found.videos.isNotEmpty()) {
                 item { Spacer(Modifier.height(24.dp)); CubicSectionTitle("Videos", "Audio playback from music-video results"); Spacer(Modifier.height(8.dp)) }

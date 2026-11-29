@@ -21,7 +21,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,8 +47,11 @@ import app.it.fast4x.rimusic.ui.desktop.CubicColors
 import app.it.fast4x.rimusic.ui.desktop.CubicDesktopTheme
 import app.it.fast4x.rimusic.ui.desktop.CubicDiscoveryData
 import app.it.fast4x.rimusic.ui.desktop.CubicDiscoveryRepository
+import app.it.fast4x.rimusic.ui.desktop.CubicDeezerTrack
 import app.it.fast4x.rimusic.ui.desktop.CubicDownloadStore
 import app.it.fast4x.rimusic.ui.desktop.CubicDownloadsPage
+import app.it.fast4x.rimusic.ui.desktop.CubicDesktopUpdateStatus
+import app.it.fast4x.rimusic.ui.desktop.CubicDesktopUpdates
 import app.it.fast4x.rimusic.ui.desktop.CubicNewReleasesPage
 import app.it.fast4x.rimusic.ui.desktop.CubicEmptyState
 import app.it.fast4x.rimusic.ui.desktop.CubicExpandedPlayerDialogV2
@@ -81,14 +83,16 @@ import database.entities.SongAlbumMap
 import database.entities.SongEntity
 import it.fast4x.innertube.Innertube
 import it.fast4x.innertube.models.bodies.NextBody
+import it.fast4x.innertube.models.bodies.SearchBody
 import it.fast4x.innertube.requests.player
 import it.fast4x.innertube.requests.relatedPage
+import it.fast4x.innertube.requests.searchPage
 import it.fast4x.innertube.utils.NewPipeUtils
+import it.fast4x.innertube.utils.from
 import it.fast4x.lrclib.LrcLib
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -97,6 +101,8 @@ import java.awt.Frame
 import java.awt.GraphicsEnvironment
 import java.awt.Toolkit
 import java.awt.Window
+
+private const val MAX_PLAYBACK_RECOVERIES = 3
 
 @Composable
 fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
@@ -125,6 +131,7 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
     var localPlaylists by remember { mutableStateOf(CubicPlaylistStore.names()) }
     var downloadedIds by remember { mutableStateOf(CubicDownloadStore.downloadedSongIds()) }
     var downloadedFiles by remember { mutableStateOf(CubicDownloadStore.downloadedFiles()) }
+    var desktopUpdateStatus by remember { mutableStateOf<CubicDesktopUpdateStatus>(CubicDesktopUpdateStatus.Checking) }
     var profileName by remember { mutableStateOf(CubicProfileStore.username()) }
     var totalPlays by remember { mutableIntStateOf(CubicProfileStore.totalPlays()) }
     var tasteRefresh by remember { mutableIntStateOf(0) }
@@ -151,24 +158,68 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
     var discoveryError by remember { mutableStateOf<String?>(null) }
     var discoveryRefresh by remember { mutableIntStateOf(0) }
 
+    fun checkDesktopUpdates() {
+        if (desktopUpdateStatus is CubicDesktopUpdateStatus.Checking || desktopUpdateStatus is CubicDesktopUpdateStatus.Downloading) return
+        desktopUpdateStatus = CubicDesktopUpdateStatus.Checking
+        scope.launch { desktopUpdateStatus = CubicDesktopUpdates.check() }
+    }
+
+    fun installDesktopUpdate(update: CubicDesktopUpdateStatus.Available) {
+        desktopUpdateStatus = CubicDesktopUpdateStatus.Downloading(update.latest)
+        scope.launch { desktopUpdateStatus = CubicDesktopUpdates.downloadAndInstall(update) }
+    }
+
+    LaunchedEffect(Unit) {
+        desktopUpdateStatus = CubicDesktopUpdates.check()
+    }
+
+    // Downloads can also be removed or moved from the OS file manager while the app is open.
+    // Keep the cached track IDs in sync so every DownloadButton drops its check mark promptly.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_500L)
+            val files = withContext(Dispatchers.IO) { CubicDownloadStore.downloadedFiles() }
+            val ids = files.mapTo(mutableSetOf()) { it.nameWithoutExtension }
+            if (files != downloadedFiles) downloadedFiles = files
+            if (ids != downloadedIds) downloadedIds = ids
+        }
+    }
+
     DisposableEffect(Unit) {
         NewPipeUtils.init { playbackHttpClient }
         controller.onStreamFailure = { failedUrl, positionMs ->
             scope.launch {
                 val song = currentSong
-                if (song == null || activeStreamUrl != failedUrl || isResolving || playbackRetryCount >= 2 || !failedUrl.startsWith("http")) return@launch
+                if (song == null || activeStreamUrl != failedUrl || isResolving) return@launch
+                if (playbackRetryCount >= MAX_PLAYBACK_RECOVERIES) {
+                    playbackMessage = "Playback stopped after $MAX_PLAYBACK_RECOVERIES recovery attempts. Select the track to retry."
+                    return@launch
+                }
+                val isRemoteStream = failedUrl.startsWith("http", ignoreCase = true)
+                val isDownloadedFile = failedUrl.startsWith(CubicDownloadStore.directory.absolutePath)
+                if (!isRemoteStream && !isDownloadedFile) return@launch
                 playbackRetryCount++
-                CubicPlayTorrioResolver.markFailed(song.id, failedUrl)
+                if (isRemoteStream) CubicPlayTorrioResolver.markFailed(song.id, failedUrl)
                 isResolving = true
-                playbackMessage = "Refreshing stream..."
+                playbackMessage = if (isRemoteStream) {
+                    "Playback stalled — reconnecting (${playbackRetryCount}/$MAX_PLAYBACK_RECOVERIES)…"
+                } else {
+                    "Offline file failed — trying the online stream…"
+                }
                 activeStreamUrl = null
-                val refreshed = resolveCubicDesktopPlaybackUrlV2(song.id, playbackHttpClient)
+                val refreshed = withTimeoutOrNull(35_000L) {
+                    resolveCubicDesktopPlaybackUrlV2(song.id, playbackHttpClient)
+                }?.takeIf { it != failedUrl }
                 if (refreshed != null) {
                     pendingResumePosition = positionMs
                     activeStreamUrl = refreshed
-                    playbackMessage = "Playing"
+                    playbackMessage = if (isRemoteStream) "Playing" else "Playing online copy"
                 } else {
-                    playbackMessage = "Playback failed - retry the track"
+                    playbackMessage = if (isRemoteStream) {
+                        "Could not reconnect to this stream. Select the track to retry."
+                    } else {
+                        "Downloaded file could not play and no stream was found. Select the track to retry."
+                    }
                 }
                 isResolving = false
             }
@@ -207,41 +258,38 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
         }
     }
 
-    LaunchedEffect(Unit) {
-        snapshotFlow { windowState.isMinimized }.distinctUntilChanged().collect { minimized ->
-            if (minimized) {
-                // Restore the native frame first; otherwise Windows can keep the old maximized bounds
-                // while Compose only resizes the content inside that large frame.
-                val frame = hostWindow as? Frame
-                frame?.extendedState = Frame.NORMAL
-                frame?.isResizable = false
-                windowState.isMinimized = false
-                windowState.placement = WindowPlacement.Floating
-                // Keep the minimized player discreet: it is a floating control, not a second window.
-                windowState.size = DpSize(352.dp, 92.dp)
-                windowState.position = WindowPosition(Alignment.BottomEnd)
-                delay(150)
-                frame?.let {
-                    val screen = it.graphicsConfiguration?.bounds
-                        ?: GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
-                    val insets = it.graphicsConfiguration?.let(Toolkit.getDefaultToolkit()::getScreenInsets)
-                    // AWT bounds already use logical screen coordinates; scaling them again
-                    // made the compact player enormous on HiDPI Linux and Windows desktops.
-                    val width = 352
-                    val height = 92
-                    it.extendedState = Frame.NORMAL
-                    it.setBounds(
-                        screen.x + screen.width - (insets?.right ?: 0) - width - 12,
-                        screen.y + screen.height - (insets?.bottom ?: 0) - height - 12,
-                        width,
-                        height
-                    )
-                    it.validate()
-                }
-                hostWindow.isAlwaysOnTop = true
-                miniMode = true
-            }
+    fun enterMiniPlayer() {
+        miniMode = true
+        windowState.isMinimized = false
+        windowState.placement = WindowPlacement.Floating
+        windowState.size = DpSize(352.dp, 92.dp)
+        windowState.position = WindowPosition(Alignment.BottomEnd)
+        val frame = hostWindow as? Frame ?: return
+        frame.extendedState = Frame.NORMAL
+        frame.isResizable = false
+        hostWindow.isAlwaysOnTop = true
+        scope.launch {
+            delay(120)
+            val screen = frame.graphicsConfiguration?.bounds
+                ?: GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+            val insets = frame.graphicsConfiguration?.let(Toolkit.getDefaultToolkit()::getScreenInsets)
+            val width = 352
+            val height = 92
+            frame.setBounds(
+                screen.x + screen.width - (insets?.right ?: 0) - width - 12,
+                screen.y + screen.height - (insets?.bottom ?: 0) - height - 12,
+                width,
+                height
+            )
+            frame.validate()
         }
+    }
+
+    fun minimizeMiniPlayer() {
+        miniMode = false
+        hostWindow.isAlwaysOnTop = false
+        (hostWindow as? Frame)?.isResizable = true
+        windowState.isMinimized = true
     }
 
     fun restoreFullPlayer() {
@@ -329,6 +377,7 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
         playbackRetryCount = 0
         pendingResumePosition = 0L
         sessionHistory.removeAll { it.id == song.id }
+        if (sessionHistory.size >= 200) sessionHistory.removeAt(sessionHistory.lastIndex)
         sessionHistory.add(0, targetSong)
         totalPlays = CubicProfileStore.recordPlay()
         scope.launch { database.upsert(targetSong) }
@@ -337,7 +386,10 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
             if (requestGeneration != playRequestGeneration) return@launch
             playbackMessage = null
             val cached = CubicDownloadStore.localFile(song.id)
-            val resolved = cached?.takeIf { it.exists() }?.toURI()?.toString()
+            // FFmpeg treats the `file:` URI from File.toURI() as a literal filename and
+            // does not unescape `%20` in this app's `Cubic Music` download path. Pass a
+            // plain filesystem path so local playback works on both Linux and Windows.
+            val resolved = cached?.takeIf { it.exists() }?.absolutePath
                 ?: resolveCubicDesktopPlaybackUrlV2(song.id, playbackHttpClient)
             if (requestGeneration != playRequestGeneration) return@launch
             if (resolved != null) {
@@ -354,6 +406,31 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
         playbackQueue.clear()
         playbackQueue.add(song)
         startSong(song, 0)
+    }
+
+    // Give a stable stream a fresh retry budget so a later, unrelated network hiccup
+    // can still recover automatically.
+    LaunchedEffect(currentSong?.id, playerState.isPlaying) {
+        val songId = currentSong?.id ?: return@LaunchedEffect
+        if (playerState.isPlaying) {
+            delay(30_000L)
+            if (currentSong?.id == songId && playerState.isPlaying) playbackRetryCount = 0
+        }
+    }
+
+    fun playDeezerTrack(track: CubicDeezerTrack) {
+        scope.launch {
+            playbackMessage = "Finding ${track.title} in YouTube Music…"
+            val matches = withTimeoutOrNull(12_000L) {
+                Innertube.searchPage<Innertube.SongItem>(
+                    SearchBody(query = track.searchQuery, params = Innertube.SearchFilter.Song.value),
+                    Innertube.SongItem::from
+                )?.getOrNull()?.items.orEmpty()
+            }.orEmpty()
+            val match = matches.firstOrNull { it.title.equals(track.title, ignoreCase = true) } ?: matches.firstOrNull()
+            if (match == null) playbackMessage = "Could not match ${track.title} for playback."
+            else playSong(match.asSong)
+        }
     }
 
 
@@ -419,10 +496,17 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
         if (song.id in downloadedIds || downloadProgress.containsKey(song.id)) return
         downloadProgress[song.id] = 0f
         scope.launch {
-            val streamUrl = resolveCubicDesktopDownloadUrlV2(song.id, downloadHttpClient)
-            val result = if (streamUrl == null) Result.failure(IllegalStateException("No downloadable stream was returned."))
-            else CubicDownloadStore.download(downloadHttpClient, song, streamUrl) { progress ->
-                scope.launch { downloadProgress[song.id] = progress }
+            var result: Result<java.io.File> = Result.failure(IllegalStateException("No downloadable stream was returned."))
+            for (attempt in 0..1) {
+                val streamUrl = resolveCubicDesktopDownloadUrlV2(song.id, downloadHttpClient)
+                if (streamUrl != null) {
+                    result = CubicDownloadStore.download(downloadHttpClient, song, streamUrl) { progress ->
+                        scope.launch { downloadProgress[song.id] = progress }
+                    }
+                    if (result.isSuccess) break
+                    CubicPlayTorrioResolver.markFailed(song.id, streamUrl)
+                }
+                if (attempt == 0) downloadProgress[song.id] = 0f
             }
             result.onSuccess {
                 database.upsert(song)
@@ -441,6 +525,16 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
             downloadedFiles = CubicDownloadStore.downloadedFiles()
             downloadedIds = CubicDownloadStore.downloadedSongIds()
             playbackMessage = "Download removed"
+        }
+    }
+
+    fun removeLibrarySong(song: Song) {
+        scope.launch {
+            CubicDownloadStore.localFile(song.id)?.let(CubicDownloadStore::delete)
+            database.delete(song)
+            downloadedFiles = CubicDownloadStore.downloadedFiles()
+            downloadedIds = CubicDownloadStore.downloadedSongIds()
+            playbackMessage = "Removed from Library"
         }
     }
 
@@ -486,14 +580,14 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
         }
 
     }
-    CubicDesktopTheme {
+        CubicDesktopTheme {
         Box(Modifier.fillMaxSize().background(CubicColors.Background)) {
             Column(Modifier.fillMaxSize().padding(
                 horizontal = if (miniMode) 0.dp else 18.dp,
                 vertical = if (miniMode) 0.dp else 16.dp
             )) {
         if (miniMode) {
-            CubicMiniPlayer(controller, currentSong, isResolving, currentQueueIndex in 0 until playbackQueue.lastIndex, ::playNext, ::restoreFullPlayer)
+            CubicMiniPlayer(controller, currentSong, isResolving, currentQueueIndex in 0 until playbackQueue.lastIndex, ::playNext, ::restoreFullPlayer, ::minimizeMiniPlayer)
         } else {
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(CubicColors.Window)) {
                     val showNowPlaying = maxWidth >= 1220.dp
@@ -503,7 +597,9 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
                             CubicTopBar(
                                 currentRoute, currentRoute !in CubicRoutes.primary, searchQuery, librarySongs.isNotEmpty(),
                                                                 onBack = { navController.popBackStack() }, onSearchQueryChange = { searchQuery = it }, onSearch = ::openSearch,
-                                onNavigate = ::navigate, onShuffle = { librarySongs.randomOrNull()?.song?.let(::playSong) }
+                                onNavigate = ::navigate,
+                                onShuffle = { librarySongs.randomOrNull()?.song?.let(::playSong) },
+                                onMiniPlayer = ::enterMiniPlayer
                             )
                             Box(Modifier.weight(1f).fillMaxWidth().background(CubicColors.Window)) {
                                 val liveQuery = searchQuery.trim()
@@ -513,7 +609,8 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
                                         onSongClick = ::playSong,
                                         onAlbumClick = { selectedAlbumId = it; searchQuery = ""; navigate(CubicRoutes.Album) },
                                         onArtistClick = { selectedArtistId = it; searchQuery = ""; navigate(CubicRoutes.Artist) },
-                                        onPlaylistClick = { selectedPlaylistId = it; searchQuery = ""; navigate(CubicRoutes.Playlist) }
+                                        onPlaylistClick = { selectedPlaylistId = it; searchQuery = ""; navigate(CubicRoutes.Playlist) },
+                                        onDeezerTrackClick = ::playDeezerTrack
                                     )
                                 } else NavHost(navController, CubicRoutes.Browse, Modifier.fillMaxSize()) {
                                     composable(CubicRoutes.Browse) {
@@ -521,12 +618,25 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
                                             { selectedAlbumId = it; navigate(CubicRoutes.Album) },
                                             { selectedArtistId = it; navigate(CubicRoutes.Artist) },
                                             { selectedPlaylistId = it; navigate(CubicRoutes.Playlist) },
-                                            { selectedMood = it; navigate(CubicRoutes.Mood) })
+                                            { selectedMood = it; navigate(CubicRoutes.Mood) },
+                                            ::playDeezerTrack)
                                     }
                                     composable(CubicRoutes.Songs) { CubicSongsDiscoveryPage(discovery, discoveryLoading, discoveryError, librarySongs, { discoveryRefresh++ }, ::playSong, { selectedArtistId = it; navigate(CubicRoutes.Artist) }) { songs -> playSongsAsQueue(songs) } }
+                                    composable(CubicRoutes.Library) {
+                                        CubicSongsPage(
+                                            songs = librarySongs,
+                                            collection = CubicSongCollection.All,
+                                            currentSongId = currentSong?.id,
+                                            onSongClick = ::playSong,
+                                            downloadedIds = downloadedIds,
+                                            downloadProgress = downloadProgress,
+                                            onDownload = ::downloadSong,
+                                            onRemoveFromLibrary = ::removeLibrarySong
+                                        )
+                                    }
                                     composable(CubicRoutes.NewReleases) { CubicNewReleasesPage(discovery, discoveryLoading, discoveryError, { discoveryRefresh++ }) { selectedAlbumId = it; navigate(CubicRoutes.Album) } }
-                                    composable(CubicRoutes.Recent) { CubicSongsPage(sessionHistory.map(::SongEntity), CubicSongCollection.Recent, currentSong?.id, ::playSong) }
-                                    composable(CubicRoutes.Favorites) { CubicSongsPage(librarySongs, CubicSongCollection.Favorites, currentSong?.id, ::playSong) }
+                                    composable(CubicRoutes.Recent) { CubicSongsPage(sessionHistory.map(::SongEntity), CubicSongCollection.Recent, currentSong?.id, ::playSong, downloadedIds, downloadProgress, ::downloadSong) }
+                                    composable(CubicRoutes.Favorites) { CubicSongsPage(librarySongs, CubicSongCollection.Favorites, currentSong?.id, ::playSong, downloadedIds, downloadProgress, ::downloadSong) }
                                     composable(CubicRoutes.Taste) {
                                         CubicTastePage(
                                             librarySongs = librarySongs,
@@ -555,7 +665,7 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
                                             onSongClick = ::playSong
                                         ) { selectedPlaylistId = it; navigate(CubicRoutes.Playlist) }
                                     }
-                                    composable(CubicRoutes.Search) { CubicLiveSearchPage(activeSearchQuery, ::playSong, { selectedAlbumId = it; navigate(CubicRoutes.Album) }, { selectedArtistId = it; navigate(CubicRoutes.Artist) }, { selectedPlaylistId = it; navigate(CubicRoutes.Playlist) }) }
+                                    composable(CubicRoutes.Search) { CubicLiveSearchPage(activeSearchQuery, ::playSong, { selectedAlbumId = it; navigate(CubicRoutes.Album) }, { selectedArtistId = it; navigate(CubicRoutes.Artist) }, { selectedPlaylistId = it; navigate(CubicRoutes.Playlist) }, ::playDeezerTrack) }
                                     composable(CubicRoutes.Album) {
                                         CubicAlbumDetailPage(
                                             browseId = selectedAlbumId.orEmpty(),
@@ -570,7 +680,12 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
                                                     }
                                                     playbackMessage = "Added ${album.title.orEmpty()} to Albums"
                                                 }
-                                            }
+                                            },
+                                            currentSongId = currentSong?.id,
+                                            isPlaying = playerState.isPlaying,
+                                            downloadedIds = downloadedIds,
+                                            downloadProgress = downloadProgress,
+                                            onDownload = ::downloadSong
                                         )
                                     }
                                     composable(CubicRoutes.Artist) { CubicArtistDetailPage(selectedArtistId.orEmpty(), ::playSong, { selectedAlbumId = it; navigate(CubicRoutes.Album) }, { selectedPlaylistId = it; navigate(CubicRoutes.Playlist) }) }
@@ -580,7 +695,17 @@ fun CubicDesktopAppV2(windowState: WindowState, hostWindow: Window) {
                                             ?: CubicEmptyState("No mood selected", "Return to Browse and choose a mood.")
                                     }
                                     composable(CubicRoutes.Profile) {
-                                        CubicProfilePage(profileName, librarySongs.size, downloadedIds.size, librarySongs.count { it.song.isLiked }, totalPlays) { navigate(CubicRoutes.Settings) }
+                                        CubicProfilePage(
+                                            username = profileName,
+                                            libraryCount = librarySongs.size,
+                                            downloadCount = downloadedIds.size,
+                                            favoriteCount = librarySongs.count { it.song.isLiked },
+                                            totalPlays = totalPlays,
+                                            updateStatus = desktopUpdateStatus,
+                                            onCheckUpdates = ::checkDesktopUpdates,
+                                            onInstallUpdate = ::installDesktopUpdate,
+                                            onOpenSettings = { navigate(CubicRoutes.Settings) }
+                                        )
                                     }
                                     composable(CubicRoutes.Settings) {
                                         CubicSettingsPage(

@@ -12,7 +12,7 @@ val DESKTOP_APP_NAME = "Cubic Music"
 val desktopHostOs = System.getProperty("os.name").lowercase()
 val desktopJavaFxPlatform = if (desktopHostOs.contains("linux")) "linux" else "win"
 val desktopJaveNative = if (desktopJavaFxPlatform == "linux") "linux64" else "win64"
-val desktopVersion = providers.gradleProperty("desktopVersion").orElse("3.0.1").get()
+val desktopVersion = providers.gradleProperty("desktopVersion").orElse("3.0.2").get()
 
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")

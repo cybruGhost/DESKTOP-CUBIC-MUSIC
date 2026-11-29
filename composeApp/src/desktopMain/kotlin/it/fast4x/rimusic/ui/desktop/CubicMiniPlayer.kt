@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,7 +49,8 @@ internal fun CubicMiniPlayer(
     isResolving: Boolean,
     canGoNext: Boolean,
     onNext: () -> Unit,
-    onRestore: () -> Unit
+    onRestore: () -> Unit,
+    onMinimize: () -> Unit
 ) {
     val state by controller.state.collectAsState()
     val liveProgress = if (state.duration > 0L) (state.timestamp.toFloat() / state.duration).coerceIn(0f, 1f) else 0f
@@ -95,6 +97,9 @@ internal fun CubicMiniPlayer(
         }
         IconButton(onClick = onNext, enabled = canGoNext, modifier = Modifier.size(25.dp)) {
             Icon(Icons.Rounded.SkipNext, "Next", tint = if (canGoNext) Color.White else Color.White.copy(alpha = 0.35f), modifier = Modifier.size(17.dp))
+        }
+        IconButton(onClick = onMinimize, modifier = Modifier.size(25.dp)) {
+            Icon(Icons.Rounded.Remove, "Minimize mini-player", tint = Color.White.copy(alpha = 0.78f), modifier = Modifier.size(15.dp))
         }
         IconButton(onClick = onRestore, modifier = Modifier.size(25.dp)) {
             Icon(Icons.Rounded.OpenInFull, "Restore Cubic Music", tint = rose, modifier = Modifier.size(15.dp))

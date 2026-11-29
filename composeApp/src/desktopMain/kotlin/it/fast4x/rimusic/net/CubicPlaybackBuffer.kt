@@ -41,7 +41,11 @@ internal object CubicPlaybackBuffer {
         onProgress: (copied: Long, total: Long) -> Unit = { _, _ -> }
     ): Long {
         val formatKey = url.toHttpUrlOrNull()?.queryParameter("itag").orEmpty()
-        val key = stableKey("${cacheKey ?: url}:$formatKey")
+        // Include the signed URL and a format version in the session key. A refreshed
+        // URL must never attach to an incomplete download that was started from a
+        // failed URL, and old sessions may contain bytes written by the pre-resume
+        // implementation.
+        val key = stableKey("range-v2:${cacheKey ?: ""}:$formatKey:$url")
         sessions.values.filter { it.key != key }.forEach(BufferSession::cancelIfIncomplete)
         val session = sessions.compute(key) { _, existing ->
             existing?.takeIf { it.reusable } ?: BufferSession(key, File(cacheDirectory, "$key.media"))
@@ -102,7 +106,15 @@ internal object CubicPlaybackBuffer {
                         var chunkComplete = false
                         repeat(RETRIES_PER_CHUNK) { attempt ->
                             if (cancelled || chunkComplete) return@repeat
-                            runCatching { downloadChunk(client, url, start, end, sink) }
+                            // A failed HTTP read can still have written a valid prefix.
+                            // Resume the next attempt at that prefix's end instead of
+                            // requesting the original range and appending duplicate bytes.
+                            val resumeAt = downloaded
+                            if (resumeAt > end) {
+                                chunkComplete = true
+                                return@repeat
+                            }
+                            runCatching { downloadChunk(client, url, resumeAt, end, sink) }
                                 .onSuccess { chunkComplete = true }
                                 .onFailure { error ->
                                     lastError = error
@@ -136,6 +148,7 @@ internal object CubicPlaybackBuffer {
             end: Long,
             sink: RandomAccessFile
         ) {
+            sink.seek(start)
             val profile = cubicPlaybackHeaders(url)
             val request = Request.Builder()
                 .url(url)

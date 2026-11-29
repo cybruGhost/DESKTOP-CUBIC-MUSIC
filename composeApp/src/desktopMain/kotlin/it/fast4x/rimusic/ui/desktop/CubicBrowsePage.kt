@@ -63,7 +63,8 @@ import kotlinx.coroutines.coroutineScope
 internal data class CubicDiscoveryData(
     val related: Innertube.RelatedPage?,
     val discover: Innertube.DiscoverPage?,
-    val charts: Innertube.ChartsPage?
+    val charts: Innertube.ChartsPage?,
+    val deezerTracks: List<CubicDeezerTrack> = emptyList()
 )
 
 internal object CubicDiscoveryRepository {
@@ -76,6 +77,7 @@ internal object CubicDiscoveryRepository {
             val discover = async { Innertube.discoverPage().getOrNull() }
             val releaseFallback = async { Innertube.discoverPageNewAlbumsComplete().getOrNull()?.newReleaseAlbums.orEmpty() }
             val charts = async { Innertube.chartsPageComplete().getOrNull() }
+            val deezerTracks = async { runCatching { CubicDeezerCatalog.chartTracks() }.getOrDefault(emptyList()) }
             val relatedPage = related.await()
             val discoverPage = discover.await()
             val newReleases = (discoverPage?.newReleaseAlbums.orEmpty() + releaseFallback.await()).distinctBy { it.key }
@@ -84,8 +86,8 @@ internal object CubicDiscoveryRepository {
                 newReleases.isNotEmpty() -> Innertube.DiscoverPage(newReleaseAlbums = newReleases, moods = emptyList())
                 else -> null
             }
-            CubicDiscoveryData(relatedPage, mergedDiscover, charts.await()).also { result ->
-                check(result.related != null || result.discover != null || result.charts != null) { "The music catalog did not return any sections." }
+            CubicDiscoveryData(relatedPage, mergedDiscover, charts.await(), deezerTracks.await()).also { result ->
+                check(result.related != null || result.discover != null || result.charts != null || result.deezerTracks.isNotEmpty()) { "The music catalog did not return any sections." }
                 cached = result
             }
         }

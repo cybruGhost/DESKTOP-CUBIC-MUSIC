@@ -6,6 +6,7 @@ import java.util.Base64
 import java.util.prefs.Preferences
 
 internal object CubicTasteStore {
+    private const val MAX_TASTE_SONGS_VALUE_LENGTH = 7_500
     private val node = Preferences.userRoot().node("CubicMusic/Desktop")
 
     fun ids(): List<String> = node.get("tasteHistory", "")
@@ -25,13 +26,21 @@ internal object CubicTasteStore {
     fun saveMetadata(song: Song) {
         val metadata = songMetadata().associateBy { it.id }.toMutableMap()
         metadata[song.id] = song
-        node.put(
-            "tasteSongs",
-            metadata.values.take(200).joinToString("\n") { stored ->
-                listOf(stored.id, stored.title, stored.artistsText.orEmpty(), stored.durationText.orEmpty(), stored.thumbnailUrl.orEmpty())
+        val playCounts = playCounts()
+        val recentRank = ids().withIndex().associate { (index, id) -> id to index }
+        var valueLength = 0
+        val boundedMetadata = metadata.values
+            .sortedWith(compareByDescending<Song> { playCounts[it.id] ?: 0 }.thenBy { recentRank[it.id] ?: Int.MAX_VALUE })
+            .mapNotNull { stored ->
+                val line = listOf(stored.id, stored.title, stored.artistsText.orEmpty(), stored.durationText.orEmpty(), stored.thumbnailUrl.orEmpty())
                     .joinToString("|") { it.encodeBase64() }
+                val separatorLength = if (valueLength == 0) 0 else 1
+                if (valueLength + separatorLength + line.length > MAX_TASTE_SONGS_VALUE_LENGTH) return@mapNotNull null
+                valueLength += separatorLength + line.length
+                line
             }
-        )
+            .joinToString("\n")
+        node.put("tasteSongs", boundedMetadata)
     }
 
     /** Metadata is persisted with the taste ids so the taste page still has real songs after a restart,

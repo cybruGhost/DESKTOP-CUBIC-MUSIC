@@ -6,7 +6,6 @@ import coil3.annotation.ExperimentalCoilApi
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
-import coil3.util.DebugLogger
 import okio.FileSystem
 import org.jetbrains.compose.resources.painterResource
 import rimusic.composeapp.generated.resources.Res
@@ -21,17 +20,16 @@ fun getAsyncImageLoader(context: PlatformContext) =
         //.fallback(Res.drawable.app_icon)
         .memoryCachePolicy(CachePolicy.ENABLED)
         .memoryCache {
-            MemoryCache.Builder().maxSizePercent(context, 0.3).strongReferencesEnabled(true).build()
+            MemoryCache.Builder().maxSizePercent(context, 0.12).strongReferencesEnabled(false).build()
         }
         .diskCachePolicy(CachePolicy.ENABLED)
         .networkCachePolicy(CachePolicy.ENABLED).diskCache {
             newDiskCache()
         }
-        .logger(DebugLogger())
         .build()
 
 fun newDiskCache(): DiskCache {
     return DiskCache.Builder().directory(FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "image_cache")
-        .maxSizeBytes(1024L * 1024 * 1024) // 512MB
+        .maxSizeBytes(384L * 1024 * 1024)
         .build()
 }

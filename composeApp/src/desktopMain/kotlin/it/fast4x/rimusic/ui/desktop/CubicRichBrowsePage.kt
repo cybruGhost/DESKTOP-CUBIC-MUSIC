@@ -53,7 +53,8 @@ internal fun CubicRichBrowsePage(
     onAlbumClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
     onPlaylistClick: (String) -> Unit,
-    onMoodClick: (Innertube.Mood.Item) -> Unit
+    onMoodClick: (Innertube.Mood.Item) -> Unit,
+    onDeezerTrackClick: (CubicDeezerTrack) -> Unit = {}
 ) {
     when {
         data == null && isLoading -> CubicLoadingState("Building your music feed")
@@ -178,6 +179,13 @@ internal fun CubicRichBrowsePage(
                     RichSongShelf(trending.take(14), onSongClick)
                 }
 
+                if (data.deezerTracks.isNotEmpty()) {
+                    item { RichSpacerTitle("Deezer charts", "A second music catalog · playback matched in YouTube Music") }
+                    itemsIndexed(data.deezerTracks, key = { _, track -> "deezer-chart-${track.id}" }) { index, track ->
+                        DeezerTrackRow(index + 1, track, onDeezerTrackClick)
+                    }
+                }
+
                 if (globalCharts.isNotEmpty()) item {
                     RichSpacerTitle("Global Top 50", "Open a complete chart")
                     CubicHorizontalRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -220,6 +228,26 @@ internal fun CubicRichBrowsePage(
                 }
                 item { Spacer(Modifier.height(42.dp)) }
             }
+        }
+    }
+}
+
+@Composable
+internal fun DeezerTrackRow(index: Int, track: CubicDeezerTrack, onClick: (CubicDeezerTrack) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onClick(track) }.padding(9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(index.toString().padStart(2, '0'), color = CubicColors.TextMuted, fontSize = 11.sp, modifier = Modifier.width(24.dp))
+        CubicArtwork(track.coverUrl, Modifier.size(47.dp), 10.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(track.title, color = CubicColors.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" • "), color = CubicColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        track.durationSeconds?.let { Text("%d:%02d".format(it / 60, it % 60), color = CubicColors.TextMuted, fontSize = 10.sp) }
+        Box(Modifier.size(31.dp).background(CubicColors.AccentSoft, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.PlayArrow, "Play ${track.title}", tint = CubicColors.Accent, modifier = Modifier.size(18.dp))
         }
     }
 }

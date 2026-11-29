@@ -26,12 +26,17 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,7 +61,11 @@ internal fun CubicSongsPage(
     songs: List<SongEntity>,
     collection: CubicSongCollection,
     currentSongId: String?,
-    onSongClick: (Song) -> Unit
+    onSongClick: (Song) -> Unit,
+    downloadedIds: Set<String> = emptySet(),
+    downloadProgress: Map<String, Float> = emptyMap(),
+    onDownload: (Song) -> Unit = {},
+    onRemoveFromLibrary: ((Song) -> Unit)? = null
 ) {
     val visibleSongs = when (collection) {
         CubicSongCollection.All -> songs.sortedBy { it.song.title.lowercase() }
@@ -88,7 +97,12 @@ internal fun CubicSongsPage(
                 index = index + 1,
                 entity = entity,
                 isPlaying = entity.song.id == currentSongId,
-                onClick = { onSongClick(entity.song) }
+                downloadedIds = downloadedIds,
+                downloadProgress = downloadProgress,
+                showRemoveFromLibrary = collection == CubicSongCollection.All && onRemoveFromLibrary != null,
+                onClick = { onSongClick(entity.song) },
+                onDownload = onDownload,
+                onRemoveFromLibrary = { onRemoveFromLibrary?.invoke(entity.song) }
             )
         }
         item { Spacer(Modifier.height(28.dp)) }
@@ -160,7 +174,18 @@ internal fun CubicDownloadsPage(
 }
 
 @Composable
-private fun CubicLibrarySongRow(index: Int, entity: SongEntity, isPlaying: Boolean, onClick: () -> Unit) {
+private fun CubicLibrarySongRow(
+    index: Int,
+    entity: SongEntity,
+    isPlaying: Boolean,
+    downloadedIds: Set<String>,
+    downloadProgress: Map<String, Float>,
+    showRemoveFromLibrary: Boolean,
+    onClick: () -> Unit,
+    onDownload: (Song) -> Unit,
+    onRemoveFromLibrary: () -> Unit
+) {
+    var confirmRemove by remember(entity.song.id) { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -185,6 +210,28 @@ private fun CubicLibrarySongRow(index: Int, entity: SongEntity, isPlaying: Boole
         }
         if (entity.song.isLiked) Icon(Icons.Rounded.Favorite, null, tint = CubicColors.Accent, modifier = Modifier.size(17.dp))
         Text(entity.song.durationText.orEmpty(), color = CubicColors.TextMuted, fontSize = 11.sp)
+        DownloadButton(entity.song, downloadedIds, downloadProgress, onDownload)
+        if (showRemoveFromLibrary) {
+            IconButton(onClick = { confirmRemove = true }, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.Delete, "Remove from library", tint = CubicColors.TextSecondary, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Remove from library?") },
+            text = {
+                Text(
+                    if (entity.song.id in downloadedIds) "This also removes the offline download."
+                    else "This track will be removed from your desktop library."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmRemove = false; onRemoveFromLibrary() }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } }
+        )
     }
 }
 

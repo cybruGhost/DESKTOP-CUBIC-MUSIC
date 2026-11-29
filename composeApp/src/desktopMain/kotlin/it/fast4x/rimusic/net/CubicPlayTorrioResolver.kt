@@ -76,8 +76,7 @@ internal object CubicPlayTorrioResolver {
 
     /** Downloads must use an audio-bearing format. Adaptive video MP4 has no sound. */
     suspend fun resolveForDownload(videoId: String, httpClient: OkHttpClient): String? =
-        resolveFresh(videoId, httpClient)
-            ?: CubicConvertYtMp3Resolver.resolve(videoId, httpClient)
+        resolve(videoId, httpClient)
 
     fun markFailed(videoId: String, url: String) {
         streamCache.remove(videoId)

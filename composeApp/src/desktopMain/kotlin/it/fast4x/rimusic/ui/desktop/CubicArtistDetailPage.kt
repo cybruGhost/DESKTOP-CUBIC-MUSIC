@@ -45,6 +45,29 @@ import it.fast4x.innertube.models.bodies.BrowseBody
 import it.fast4x.innertube.requests.artistPage
 import app.it.fast4x.rimusic.utils.asSong
 
+private fun discographyGroups(page: Innertube.ArtistInfoPage): List<Pair<String, List<Innertube.AlbumItem>>> {
+    val albums = page.albums.orEmpty()
+    val singles = page.singles.orEmpty()
+    val singlesIds = singles.mapTo(HashSet(), Innertube.AlbumItem::key)
+    val releases = (albums + singles).distinctBy(Innertube.AlbumItem::key)
+    val groups = linkedMapOf(
+        "Albums" to mutableListOf<Innertube.AlbumItem>(),
+        "Singles & EPs" to mutableListOf<Innertube.AlbumItem>(),
+        "Live" to mutableListOf<Innertube.AlbumItem>(),
+        "Compilations" to mutableListOf<Innertube.AlbumItem>()
+    )
+    releases.forEach { release ->
+        val title = release.title.orEmpty().lowercase()
+        when {
+            listOf(" live", "live ", "concert", "unplugged", "mtv ").any(title::contains) -> groups.getValue("Live").add(release)
+            listOf("greatest hits", "best of", "anthology", "collection", "compilation").any(title::contains) -> groups.getValue("Compilations").add(release)
+            release.key in singlesIds || title.contains(" ep") || title.endsWith("ep") -> groups.getValue("Singles & EPs").add(release)
+            else -> groups.getValue("Albums").add(release)
+        }
+    }
+    return groups.mapNotNull { (title, items) -> items.takeIf(List<*>::isNotEmpty)?.let { title to it } }
+}
+
 @Composable
 internal fun CubicArtistDetailPage(
     browseId: String,
@@ -134,36 +157,18 @@ internal fun CubicArtistDetailPage(
                 }
             }
 
-            page.albums?.takeIf { it.isNotEmpty() }?.let { albums ->
+            discographyGroups(page).forEach { (groupTitle, releases) ->
                 item {
                     Spacer(Modifier.height(24.dp))
-                    CubicSectionTitle("Albums")
+                    CubicSectionTitle(groupTitle)
                     Spacer(Modifier.height(12.dp))
                     CubicHorizontalRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        items(albums, key = { it.key }) { album ->
+                        items(releases, key = { it.key }) { release ->
                             CubicMediaCard(
-                                title = album.title.orEmpty(),
-                                subtitle = album.year.orEmpty(),
-                                thumbnailUrl = album.thumbnail?.url,
-                                onClick = { onAlbumClick(album.key) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            page.singles?.takeIf { it.isNotEmpty() }?.let { singles ->
-                item {
-                    Spacer(Modifier.height(24.dp))
-                    CubicSectionTitle("Singles")
-                    Spacer(Modifier.height(12.dp))
-                    CubicHorizontalRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        items(singles, key = { it.key }) { single ->
-                            CubicMediaCard(
-                                title = single.title.orEmpty(),
-                                subtitle = single.year.orEmpty(),
-                                thumbnailUrl = single.thumbnail?.url,
-                                onClick = { onAlbumClick(single.key) }
+                                title = release.title.orEmpty(),
+                                subtitle = release.year.orEmpty(),
+                                thumbnailUrl = release.thumbnail?.url,
+                                onClick = { onAlbumClick(release.key) }
                             )
                         }
                     }

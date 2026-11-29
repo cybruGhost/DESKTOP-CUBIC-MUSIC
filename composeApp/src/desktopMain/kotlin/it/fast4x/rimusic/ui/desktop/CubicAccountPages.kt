@@ -62,15 +62,16 @@ internal fun CubicProfilePage(
     downloadCount: Int,
     favoriteCount: Int,
     totalPlays: Int,
+    updateStatus: CubicDesktopUpdateStatus,
+    onCheckUpdates: () -> Unit,
+    onInstallUpdate: (CubicDesktopUpdateStatus.Available) -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    var updateStatus by remember { mutableStateOf<CubicDesktopUpdateStatus>(CubicDesktopUpdateStatus.Checking) }
     var openError by remember { mutableStateOf(false) }
-    val updateScope = rememberCoroutineScope()
+    val scrollScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
-    LaunchedEffect(Unit) { updateStatus = CubicDesktopUpdates.check() }
     Column(
-        Modifier.fillMaxSize().padding(28.dp).cubicKeyboardScroll(scrollState, updateScope).verticalScroll(scrollState),
+        Modifier.fillMaxSize().padding(28.dp).cubicKeyboardScroll(scrollState, scrollScope).verticalScroll(scrollState),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         Text("Profile", color = CubicColors.Text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
@@ -101,10 +102,14 @@ internal fun CubicProfilePage(
         CubicSettingsCard("Desktop updates", Icons.Rounded.DownloadDone) {
             Text("Installed version ${CubicDesktopUpdates.installedVersion}", color = CubicColors.TextSecondary, fontSize = 12.sp)
             val statusText = when (val status = updateStatus) {
-                CubicDesktopUpdateStatus.Checking -> "Checking published releases…"
+                CubicDesktopUpdateStatus.Checking -> "Checking the JSON update feed…"
                 CubicDesktopUpdateStatus.NoRelease -> "No desktop release has been published yet."
-                is CubicDesktopUpdateStatus.UpToDate -> "You're up to date (latest: ${status.latest})."
+                is CubicDesktopUpdateStatus.UpToDate -> if (status.installedIsNewer) {
+                    "This build is newer than the latest published release (${status.latest})."
+                } else "You're up to date (latest: ${status.latest})."
                 is CubicDesktopUpdateStatus.Available -> "Version ${status.latest} is available."
+                is CubicDesktopUpdateStatus.Downloading -> "Downloading version ${status.latest} and preparing the installer…"
+                is CubicDesktopUpdateStatus.InstallStarted -> "The installer was opened. Follow its prompts, then reopen Cubic Music."
                 is CubicDesktopUpdateStatus.UnknownVersion -> "Latest release: ${status.latest}. Compare it with your version."
                 is CubicDesktopUpdateStatus.Error -> status.message
             }
@@ -115,19 +120,16 @@ internal fun CubicProfilePage(
                 fontWeight = if (updateStatus is CubicDesktopUpdateStatus.Available) FontWeight.Bold else FontWeight.Normal
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    enabled = updateStatus !is CubicDesktopUpdateStatus.Checking,
-                    onClick = {
-                        openError = false
-                        updateStatus = CubicDesktopUpdateStatus.Checking
-                        updateScope.launch { updateStatus = CubicDesktopUpdates.check() }
-                    }
-                ) { Text("Check again") }
+                when (val status = updateStatus) {
+                    is CubicDesktopUpdateStatus.Available -> Button(onClick = { openError = false; onInstallUpdate(status) }) { Text("Update now") }
+                    CubicDesktopUpdateStatus.Checking, is CubicDesktopUpdateStatus.Downloading -> Button(enabled = false, onClick = {}) { Text("Working…") }
+                    else -> TextButton(onClick = { openError = false; onCheckUpdates() }) { Text("Check again") }
+                }
                 TextButton(onClick = {
                     openError = runCatching {
                         Desktop.getDesktop().browse(URI(CubicDesktopUpdates.releasesUrl))
                     }.isFailure
-                }) { Text(if (updateStatus is CubicDesktopUpdateStatus.Available) "Get update" else "View releases") }
+                }) { Text("View releases") }
             }
             if (openError) Text("Could not open your browser.", color = CubicColors.Danger, fontSize = 11.sp)
         }

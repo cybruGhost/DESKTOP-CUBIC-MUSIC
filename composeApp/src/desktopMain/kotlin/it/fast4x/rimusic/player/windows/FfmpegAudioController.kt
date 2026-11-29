@@ -12,6 +12,7 @@ import player.PlayerState
 import ws.schild.jave.process.ffmpeg.DefaultFFMPEGLocator
 import java.io.BufferedInputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
@@ -33,6 +34,7 @@ class FfmpegAudioController(
     private val lock = Any()
 
     @Volatile private var generation = 0L
+    private val failureReported = AtomicBoolean(false)
     @Volatile private var currentUrl: String? = null
     @Volatile private var currentCacheKey: String? = null
     @Volatile private var process: Process? = null
@@ -105,6 +107,7 @@ class FfmpegAudioController(
     private fun startDecoder(url: String, startAtMs: Long, cacheKey: String?) {
         val runGeneration = synchronized(lock) {
             generation += 1
+            failureReported.set(false)
             process?.destroyForcibly()
             process = null
             runCatching { audioLine?.stop() }
@@ -173,6 +176,7 @@ class FfmpegAudioController(
                 }
                 audioLine = localLine
             }
+            workers.submit { watchDecoderProgress(runningProcess, localLine, url, startAtMs, runGeneration) }
 
             val input = BufferedInputStream(localProcess.inputStream, 64 * 1024)
             val buffer = ByteArray(16 * 1024)
@@ -200,15 +204,14 @@ class FfmpegAudioController(
                 val endedEarly = expectedDurationMs > 0L && position < expectedDurationMs - 1_500L
                 if (endedEarly && !paused) {
                     System.err.println("Cubic FFmpeg input ended early at ${position}ms of ${expectedDurationMs}ms")
-                    onStreamFailure?.invoke(url, position)
+                    reportStreamFailure(url, position, runGeneration)
                 }
             }
         } catch (error: Throwable) {
             if (runGeneration == generation && !disposed) {
                 val position = stateFlow.value.timestamp
                 System.err.println("Cubic FFmpeg player failed: ${error.message}")
-                stateFlow.update { it.copy(isPlaying = false) }
-                onStreamFailure?.invoke(url, position)
+                reportStreamFailure(url, position, runGeneration)
             }
         } finally {
             runCatching { localLine?.stop() }
@@ -221,6 +224,65 @@ class FfmpegAudioController(
                 }
             }
         }
+    }
+
+    /**
+     * FFmpeg can remain alive while its input pipe or decoder stops producing PCM.
+     * Watch the audio line clock so a dead stream gets the same bounded recovery as EOF.
+     */
+    private fun watchDecoderProgress(
+        runningProcess: Process,
+        line: SourceDataLine,
+        url: String,
+        startAtMs: Long,
+        runGeneration: Long
+    ) {
+        var lastPositionMs = startAtMs
+        var lastProgressAt = System.nanoTime()
+        val startupAt = lastProgressAt
+        while (runGeneration == generation && !disposed && runningProcess.isAlive) {
+            try {
+                Thread.sleep(WATCHDOG_POLL_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            }
+            if (runGeneration != generation || disposed || !runningProcess.isAlive) return
+            val now = System.nanoTime()
+            val positionMs = seekBaseMs + runCatching { line.microsecondPosition / 1_000L }.getOrDefault(0L)
+            if (paused) {
+                lastPositionMs = positionMs
+                lastProgressAt = now
+                continue
+            }
+            if (positionMs > lastPositionMs + 100L) {
+                lastPositionMs = positionMs
+                lastProgressAt = now
+                continue
+            }
+            val hasStarted = now - startupAt >= STARTUP_GRACE_NS
+            if (hasStarted && now - lastProgressAt >= STALL_TIMEOUT_NS) {
+                val lastKnownPosition = maxOf(positionMs, stateFlow.value.timestamp)
+                System.err.println("Cubic FFmpeg playback stalled at ${lastKnownPosition}ms; refreshing the stream")
+                reportStreamFailure(url, lastKnownPosition, runGeneration)
+                return
+            }
+        }
+    }
+
+    private fun reportStreamFailure(url: String, positionMs: Long, runGeneration: Long) {
+        val callback = synchronized(lock) {
+            if (runGeneration != generation || disposed || !failureReported.compareAndSet(false, true)) return
+            generation += 1
+            runCatching { process?.destroyForcibly() }
+            process = null
+            runCatching { audioLine?.stop() }
+            runCatching { audioLine?.close() }
+            audioLine = null
+            stateFlow.update { it.copy(isPlaying = false, timestamp = positionMs.coerceAtLeast(0L)) }
+            onStreamFailure
+        }
+        callback?.invoke(url, positionMs.coerceAtLeast(0L))
     }
 
     private fun readDecoderErrors(runningProcess: Process, runGeneration: Long) {
@@ -265,5 +327,8 @@ class FfmpegAudioController(
     private companion object {
         const val SAMPLE_RATE = 48_000
         const val CHANNELS = 2
+        const val WATCHDOG_POLL_MS = 1_000L
+        const val STARTUP_GRACE_NS = 30_000_000_000L
+        const val STALL_TIMEOUT_NS = 15_000_000_000L
     }
 }

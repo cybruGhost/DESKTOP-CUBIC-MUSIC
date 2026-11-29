@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -51,7 +52,12 @@ internal fun CubicAlbumDetailPage(
     browseId: String,
     onAlbumSongClick: (List<Song>, Int) -> Unit,
     onAlbumClick: (String) -> Unit,
-    onSaveAlbum: (Album, List<Song>) -> Unit = { _, _ -> }
+    onSaveAlbum: (Album, List<Song>) -> Unit = { _, _ -> },
+    currentSongId: String? = null,
+    isPlaying: Boolean = false,
+    downloadedIds: Set<String> = emptySet(),
+    downloadProgress: Map<String, Float> = emptyMap(),
+    onDownload: (Song) -> Unit = {}
 ) {
     var album by remember(browseId) { mutableStateOf<Innertube.PlaylistOrAlbumPage?>(null) }
     var error by remember(browseId) { mutableStateOf<String?>(null) }
@@ -116,13 +122,17 @@ internal fun CubicAlbumDetailPage(
             val albumQueue = songs.map { it.asSong }
                 item { CubicSectionTitle("Tracks", "${songs.size} songs"); Spacer(Modifier.height(10.dp)) }
                 itemsIndexed(songs, key = { _, item -> "album-song-${item.key}" }) { index, song ->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onAlbumSongClick(albumQueue, index) }.padding(9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val playbackSong = song.asSong
+                    val nowPlaying = isPlaying && playbackSong.id == currentSongId
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (nowPlaying) CubicColors.AccentSoft.copy(alpha = .35f) else androidx.compose.ui.graphics.Color.Transparent).clickable { onAlbumSongClick(albumQueue, index) }.padding(9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         CubicArtwork(song.thumbnail?.url ?: page.thumbnail?.url, Modifier.size(47.dp), 10.dp)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(song.title.orEmpty(), color = CubicColors.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.title.orEmpty(), color = if (nowPlaying) CubicColors.Accent else CubicColors.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(song.authors.orEmpty().joinToString(", ") { it.name.orEmpty() }, color = CubicColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        if (nowPlaying) Icon(Icons.Rounded.Equalizer, "Now playing", tint = CubicColors.Accent, modifier = Modifier.size(18.dp))
                         Text(song.durationText.orEmpty(), color = CubicColors.TextMuted, fontSize = 10.sp)
+                        DownloadButton(playbackSong, downloadedIds, downloadProgress, onDownload)
                         Box(Modifier.size(31.dp).background(CubicColors.AccentSoft, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.PlayArrow, null, tint = CubicColors.Accent, modifier = Modifier.size(18.dp)) }
                     }
                 }
